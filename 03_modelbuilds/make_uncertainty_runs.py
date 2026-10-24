@@ -15,11 +15,17 @@ Each variant gets a copy of that run at
 
 A variant shifts three inputs at once, which assumes their errors are fully
 dependent. "low" is the best case and "high" the worst case.
-  - bed level   : weir crests and subgrid elevations move by a constant. The
-                  shifted files are written once, next to the originals
-                  (sfincs_higher.weir, sfincs_subgrid_higher.nc, ...). zsini
-                  and qinf_zmin in the inp move with the bed, so the same
-                  cells start wet and infiltrate as in the base run.
+  - weirs       : the weir crests (levees) move by a constant, so the chance
+                  that the river overtops a levee changes upstream as well.
+                  The shifted file is written once, next to the original
+                  (sfincs_higher.weir, sfincs_lower.weir).
+  - subgrid     : off by default. When on, the whole subgrid DEM (channel and
+                  floodplain) moves by the same constant as the weirs, with
+                  zsini and qinf_zmin. River stage then moves with the bed, so
+                  upstream the shift has hardly any effect, and near the coast
+                  it acts as a second water-level shift. Model water levels are
+                  then in the shifted frame: remove dz_bed from zsmax before
+                  downscaling on the original DEM.
   - water level : sfincs.bzs gets a constant offset that grows linearly from
                   zero at tstart to its full value after `ramp_days`.
   - discharge   : sfincs.dis is multiplied by a factor, from the first step.
@@ -55,14 +61,15 @@ import numpy as np
 # =============================================================================
 runs_root    = Path(r"p:\CoSMoS_PS\10_Kitsap\20260526_improve_scripts\2026-05-14-Snohomish")
 
-# "low" is the best case (higher bed, lower water level, less discharge) and
+# "low" is the best case (higher levees, lower water level, less discharge) and
 # "high" the worst case.
-#   dz_bed   : m added to the weir crests and subgrid elevations (+ is a higher bed)
+#   dz_bed   : m added to the weir crests, and to the subgrid elevations if
+#              perturb_subgrid is on (+ is higher)
 #   dz_wl    : m added to the water-level boundary
 #   q_factor : multiplier on the discharge
-#   tag      : suffix of the shifted weir and subgrid files. It describes the bed
-#              direction, so "low" uses the "higher" bed
-# These are the values used so far: bed +-0.50 m, water level +-0.50 m,
+#   tag      : suffix of the shifted weir and subgrid files. It describes the shift
+#              direction, so "low" uses the "higher" weirs
+# These are the values used so far: weirs +-0.50 m, water level +-0.50 m,
 # discharge +-25 %. The skill analysis of 2026-10-06
 # (P:\CoSMoS_PS\12_uncertainty\RESULTS_uncertainty_values.md) proposes
 # bed +-0.50 m, water level +-0.30 m and discharge +-50 %. Andy O'Neill still
@@ -72,7 +79,8 @@ variants = {
     "high": dict(dz_bed=-0.50, dz_wl=+0.50, q_factor=1.25, tag="lower"),
 }
 
-perturb_bed  = True     # shift weirs + subgrid (and zsini, qinf_zmin)
+perturb_weir    = True     # shift the weir crests
+perturb_subgrid = False    # also shift the whole subgrid DEM (and zsini, qinf_zmin); see docstring
 perturb_wl   = True     # offset sfincs.bzs
 perturb_q    = True     # scale sfincs.dis
 
@@ -151,6 +159,17 @@ def shift_weir(src: Path, dst: Path, dz: float) -> None:
     dst.write_bytes(("\n".join(out) + "\n").encode("utf-8"))
 
 
+def weir_crests(fn: Path) -> np.ndarray:
+    """All crest levels (third column) of a sfincs.weir, in file order."""
+    lines = [ln for ln in fn.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    crests, i = [], 0
+    while i < len(lines):
+        nrows = int(lines[i + 1].split()[0])
+        crests += [float(ln.split()[2]) for ln in lines[i + 2:i + 2 + nrows]]
+        i += 2 + nrows
+    return np.array(crests)
+
+
 def shift_subgrid(src: Path, dst: Path, dz: float) -> None:
     """Copy the subgrid file and shift its elevation variables. netCDF4 in r+ mode
     edits the copy in place and leaves every other variable and its encoding as
@@ -203,7 +222,8 @@ print(f"Found {len(runs)} runs under {runs_root}: {rels[0].as_posix()} .. {rels[
 # --- Settings per variant: stop if existing runs were made with other values ---
 settings = {}
 for name, cfg in variants.items():
-    settings[name] = dict(dz_bed=cfg["dz_bed"] if perturb_bed else 0.0,
+    settings[name] = dict(dz_weir=cfg["dz_bed"] if perturb_weir else 0.0,
+                          dz_subgrid=cfg["dz_bed"] if perturb_subgrid else 0.0,
                           dz_wl=cfg["dz_wl"] if perturb_wl else 0.0,
                           q_factor=cfg["q_factor"] if perturb_q else 1.0,
                           tag=cfg["tag"], ramp_days=ramp_days)
@@ -251,21 +271,22 @@ for irun, (run, rel) in enumerate(zip(runs, rels), start=1):
                 continue
             # resolve() gives the real file, so a shifted copy lands next to it
             src = src.resolve()
-            if perturb_bed and key in ("weirfile", "sbgfile"):
+            dz = {"weirfile": cfg["dz_weir"], "sbgfile": cfg["dz_subgrid"]}.get(key, 0.0)
+            if dz != 0.0:
                 if (name, src) not in shifted:
-                    shifted[(name, src)] = make_shifted(src, cfg["dz_bed"], cfg["tag"])
+                    shifted[(name, src)] = make_shifted(src, dz, cfg["tag"])
                 src = shifted[(name, src)]
             new_inp[key] = rel_posix(src, dst.resolve())
         # bzs and dis are the two files written into the variant folder itself
         new_inp["bzsfile"] = "sfincs.bzs"
         new_inp["disfile"] = "sfincs.dis"
 
-        if perturb_bed:
+        if cfg["dz_subgrid"] != 0.0:
             # Two thresholds in the inp are absolute levels and move with the bed:
             # cells below zsini start wet, cells above qinf_zmin infiltrate
-            new_inp["zsini"] = f"{float(inp.get('zsini', 0.0)) + cfg['dz_bed']:g}"
+            new_inp["zsini"] = f"{float(inp.get('zsini', 0.0)) + cfg['dz_subgrid']:g}"
             if float(inp.get("qinf", 0.0)) > 0.0:
-                new_inp["qinf_zmin"] = f"{float(inp.get('qinf_zmin', 0.0)) + cfg['dz_bed']:g}"
+                new_inp["qinf_zmin"] = f"{float(inp.get('qinf_zmin', 0.0)) + cfg['dz_subgrid']:g}"
 
         # ramp[:, None] applies the same ramp to every boundary point (column)
         write_table(dst / "sfincs.bzs", bzs[:, 0], bzs[:, 1:] + cfg["dz_wl"] * ramp[:, None])
@@ -300,13 +321,19 @@ for name, cfg in settings.items():
         problems.append("sfincs.bzs is not base + dz_wl * ramp")
     if not np.allclose(read_table(dst / "sfincs.dis")[:, 1:], dis[:, 1:] * cfg["q_factor"], atol=1.1e-3):
         problems.append("sfincs.dis is not base * q_factor")
-    if perturb_bed and "sbgfile" in inp:
+    if "weirfile" in inp:
+        # Crests are written with three decimals, hence the 1 mm tolerance
+        dcrest = weir_crests(dst / new_inp["weirfile"]) - weir_crests(run / inp["weirfile"])
+        if not np.allclose(dcrest, cfg["dz_weir"], atol=1.1e-3):
+            problems.append(f"weir crests are not shifted by {cfg['dz_weir']:+.2f} m")
+    if "sbgfile" in inp:
+        # With dz_subgrid = 0 this also confirms that the base subgrid is used
         with netCDF4.Dataset(run / inp["sbgfile"]) as base, netCDF4.Dataset(dst / new_inp["sbgfile"]) as new:
             for var in sbg_elev_vars:
-                if abs(float(np.mean(new[var][:] - base[var][:])) - cfg["dz_bed"]) > 1e-3:
-                    problems.append(f"subgrid {var} is not shifted by {cfg['dz_bed']:+.2f} m")
+                if abs(float(np.mean(new[var][:] - base[var][:])) - cfg["dz_subgrid"]) > 1e-3:
+                    problems.append(f"subgrid {var} is not shifted by {cfg['dz_subgrid']:+.2f} m")
     if problems:
         raise RuntimeError(f"{name}/{rel.as_posix()}: " + "; ".join(problems))
-    print(f"  {name:<5} OK: bed {cfg['dz_bed']:+.2f} m ({new_inp.get('sbgfile')}, {new_inp.get('weirfile')}, "
-          f"zsini {new_inp.get('zsini')}), water level {cfg['dz_wl']:+.2f} m after {ramp_days:g} days, "
-          f"discharge x{cfg['q_factor']:.2f}")
+    print(f"  {name:<5} OK: weirs {cfg['dz_weir']:+.2f} m ({new_inp.get('weirfile')}), "
+          f"subgrid {cfg['dz_subgrid']:+.2f} m ({new_inp.get('sbgfile')}, zsini {new_inp.get('zsini')}), "
+          f"water level {cfg['dz_wl']:+.2f} m after {ramp_days:g} days, discharge x{cfg['q_factor']:.2f}")
