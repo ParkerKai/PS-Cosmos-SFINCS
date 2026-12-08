@@ -30,6 +30,7 @@ from rasterio.windows import Window
 
 from hydromt_sfincs import SfincsModel
 from hydromt_sfincs.workflows import downscaling
+from hydromt_sfincs.workflows.cog import create_index_cog
 
 # If you want live prints in VS Code, uncomment:
 # sys.stdout.reconfigure(line_buffering=True)
@@ -297,7 +298,12 @@ print(f"  grid type: {mod.grid_type}")
 if not indices_fn.exists():
     print(f"  building index COG: {indices_fn}")
     indices_fn.parent.mkdir(parents=True, exist_ok=True)
-    downscaling.make_index_cog(mod, indices_fn, dem_file, nrmax=NRMAX)
+    create_index_cog(
+        mod,
+        filename=indices_fn,
+        filename_topobathy=dem_file,
+        nrmax=NRMAX,
+    )
     print("  index COG created")
 else:
     print(f"  reuse: {indices_fn}")
