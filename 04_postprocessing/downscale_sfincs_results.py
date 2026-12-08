@@ -47,12 +47,12 @@ import ps_cosmos_postprocess_helper as helper  # noqa: E402
 # CONFIGURATION
 # =============================================================================
 # --- Inputs ---
-sfincs_root = Path(r"D:\Kai\SFINCS\Snohomish_slr000")
-bnd_file = os.path.join(sfincs_root, "sfincs.bnd")
+sfincs_root = Path(r"D:\Kai\SFINCS\initial_Kitsap_post-processed_output\slr000")
+bnd_file = sfincs_root.parent / "sfincs.bnd"
 
 # DEM + index COG
 dem_res = 1  # DEM resolution [m]
-dem_file = Path(r"D:\Kai\DataDownloads\Snohomish_MosaicDEM_modded.tif")
+dem_file = Path(r"D:\Kai\SFINCS\initial_Kitsap_post-processed_output\Kitsap_DEM\KitsapCo_CoNED_DEMmods_v1.tif")
 indices_fn = Path(
     os.path.join(sfincs_root, "downscaled_results_1m", f"indices_{dem_res}m.tif")
 )
@@ -68,7 +68,7 @@ domain_stem = f"_{dem_res}m"
 # --- Aggregation + EVA ---
 aggregation_mode = "annual_max"  # "annual_max" | "all_maxima"
 eva_method = "weibull"  # "weibull" | "gev" | "pot"
-return_periods = [1, 2, 5, 10, 20, 50]
+return_periods = [1, 2, 5, 10, 20, 50, 100]
 extra_vars = ["qmax"]  # e.g., ["qmax", "tmax", "tmax_zs"]
 
 # POT-only
@@ -85,7 +85,7 @@ hmin = 0.02  # wet threshold [m] for hmax
 
 # --- Clipping ---
 clip_extent = True
-clip_polygon = Path(r"D:\Kai\SFINCS\GIS\Snohomish_ClippingPolygon.shp")
+clip_polygon = Path(r"D:\Kai\SFINCS\initial_Kitsap_post-processed_output\Kitsap_clip_poly\KitsapCo_ClipPolyDEC_UTM.shp")
 
 # --- Smoothing ---
 smoothing = True
@@ -291,6 +291,7 @@ ds_eva = xr.open_dataset(eva_fn)
 print(f"\n{'=' * 60}\nStep 3: SFINCS model + index COG\n{'=' * 60}")
 
 mod = SfincsModel(str(sfincs_dirs[0]), mode="r")
+mod.read()
 print(f"  grid type: {mod.grid_type}")
 
 if not indices_fn.exists():
