@@ -2,7 +2,8 @@
 Make tide-only SFINCS runs ("average conditions") for one model domain.
 
 Python port of the tide-only branch of `create_boundary_synthetic_v11_includes2023.m`
-(tide_only = 1), the script used for King and Pierce. Two things differ from it:
+(tide_only = 1), the script used for King and Pierce; a copy is in
+matlab_reference/ for reference. Two things differ from it:
   - water level : the Delft3D-FM tide-only signal itself, not the sinusoid
                   MSL + (MHHW - MSL) * sin(2 pi t / 1 day) that King and Pierce
                   used (flavor_tide_only = 2).
