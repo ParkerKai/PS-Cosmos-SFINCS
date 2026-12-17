@@ -768,6 +768,9 @@ if run_first_rp_map:
             if rp in counts:
                 pct = 100.0 * counts[rp] / tot if tot else 0.0
                 print(f"    first wet at RP{int(rp):>3}: {counts[rp]:>12,} px  ({pct:5.1f}%)")
-                
+        
     else:
         print("  skip: no RP hmax files available to build first-RP-wet map")
+
+
+print("\nAll steps complete.")
