@@ -39,18 +39,10 @@ over that spin-up:
                   (sfincs_boundaries.f90). It does not do this for discharge.
   - discharge   : sfincs.dis itself ramps linearly from 0 at tstart to the base
                   flow at the end of the spin-up, then stays constant.
-zsmax is written per day from tstart at 00:00, so post-processing can take the
-maximum over the window days only and leave the spin-up out.
+zsmax is one maximum over the whole run. With both ramps the spin-up stays
+below the levels of the window.
 
-Data gaps on K: (checked 2026-12-17): the SLR 025, 050, 100 and 150 files start
-on 1941-01-01, and SLR 300 is an exact copy of SLR 000. SLR levels without data
-for the window are skipped with a message; a duplicated folder is not detected.
-
-The tide_only folder gets a `tide_only_settings.json` with the values used.
-After changing the values, set `overwrite = True`, otherwise the script stops
-instead of mixing old and new runs.
-
-Run in the conda env `hydromt-sfincs-dev` (uses xarray, pandas, pyproj, psutil):
+Run in the conda env `hydromt-sfincs-dev` (uses xarray, pandas, pyproj):
     python make_tide_only_runs.py
 Then make the SLURM file for <runs_root>/tide_only.
 """
@@ -65,7 +57,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import psutil
 import xarray as xr
 from pyproj import Transformer
 
@@ -93,12 +84,10 @@ spinup_days    = 1.0           # the run starts this many days before window_sta
 
 q_quantile     = 0.90          # base flow: this quantile of the full wflow record
 
-dtmaxout       = 86400         # s, daily zsmax so the spin-up days can be dropped
 dthisout       = 600           # s
 match_tol_m    = 1.0           # max distance between a bnd point and its DFM station
 wl_scale       = 10000.0       # file attribute 'ScaleFactor' (not CF): stored value / wl_scale = m
 epsg           = 32610         # CRS of sfincs.bnd and sfincs.src
-max_ram_gb     = 2.0           # stop if this process uses more (the desktop is shared with model runs)
 overwrite      = False         # False skips runs that already exist. Set True after changing
                                # the window, the quantile or the template, so everything is written again
 # =============================================================================
@@ -139,12 +128,6 @@ def rel_posix(target: Path, start: Path) -> str:
     return Path(os.path.relpath(target, start)).as_posix()
 
 
-def check_ram(where: str) -> None:
-    used = psutil.Process().memory_info().rss / 1e9
-    if used > max_ram_gb:
-        raise MemoryError(f"{used:.1f} GB in use at {where}, above max_ram_gb = {max_ram_gb}")
-
-
 def tide_files(slr_dir: Path, t0: pd.Timestamp, t1: pd.Timestamp) -> list[Path]:
     """The five-year files DFM_wl_YYYY.nc that overlap [t0, t1]. YYYY is the first year."""
     files = sorted(slr_dir.glob("DFM_wl_*.nc"))
@@ -176,7 +159,6 @@ def read_tide(slr_dir: Path, pts: np.ndarray, t0: pd.Timestamp, t1: pd.Timestamp
             # Read each station once; bnd points that share a station get the same column
             uniq, inv = np.unique(idx, return_inverse=True)
             wl = ds["waterlevel"].isel(station=uniq).sel(time=slice(t0, t1)).load()
-            check_ram(fn.name)
             parts.append(pd.DataFrame(wl.values[:, inv] / wl_scale, index=wl["time"].values))
     df = pd.concat(parts).sort_index() if parts else pd.DataFrame()
     df = df[~df.index.duplicated()]
@@ -192,7 +174,6 @@ def base_flow(fn: Path, src: np.ndarray) -> np.ndarray:
     """q_quantile of the full discharge record at each sfincs.src point, in src order."""
     with xr.open_dataset(fn) as ds:
         q = ds["discharge"].load()
-        check_ram(fn.name)
         # Kitsap's remap file stores x and y as their own dims, both in location order
         xq, yq = np.asarray(ds["x"].values, float), np.asarray(ds["y"].values, float)
     if q.sizes["location"] != len(src):
@@ -230,8 +211,7 @@ settings = dict(window_start=window_start, window_end=window_end, spinup_days=sp
                 run_start=str(t0), run_end=str(t1), tide_dir=str(tide_dir),
                 discharge_file=str(discharge_file), template_run=template_run,
                 q_quantile=q_quantile, base_flow_m3s=[round(float(v), 3) for v in q_base],
-                tspinup_s=spinup_s, dtmaxout=dtmaxout, dthisout=dthisout,
-                note="zsmax is written per day from run_start; take the maximum from window_start on")
+                tspinup_s=spinup_s, dthisout=dthisout)
 settings_fn = out_root / "tide_only_settings.json"
 if out_root.exists() and not overwrite:
     if not settings_fn.exists():
@@ -269,7 +249,7 @@ for islr, slr in enumerate(slr_levels, start=1):
     # bzs and dis are the two files written into the run folder itself
     new_inp.update(tref=t0.strftime(tfmt), tstart=t0.strftime(tfmt), tstop=t1.strftime(tfmt),
                    tspinup=f"{spinup_s:.0f}", dtmapout=f"{(t1 - t0).total_seconds():.0f}",
-                   dtmaxout=str(dtmaxout), dthisout=str(dthisout),
+                   dtmaxout=f"{(t1 - t0).total_seconds():.0f}", dthisout=str(dthisout),
                    bzsfile="sfincs.bzs", disfile="sfincs.dis")
 
     # Times are seconds after tref (= tstart). Discharge: 0 at tstart, linear up to the
