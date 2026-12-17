@@ -31,9 +31,15 @@ sea-level-rise level gets one run at
                   change. All other input files stay where they are and the inp
                   points to them.
 
-The run starts `spinup_days` before the window so the rivers can fill. zsmax is
-written per day from tstart at 00:00, so post-processing can take the maximum
-over the window days only and leave the spin-up out.
+The run starts `spinup_days` before the window, and both drivers are ramped up
+over that spin-up:
+  - water level : tspinup in the inp is set to the spin-up. SFINCS then blends the
+                  boundary linearly from zsini to the bzs value
+                  (sfincs_boundaries.f90). It does not do this for discharge.
+  - discharge   : sfincs.dis itself ramps linearly from 0 at tstart to the base
+                  flow at the end of the spin-up, then stays constant.
+zsmax is written per day from tstart at 00:00, so post-processing can take the
+maximum over the window days only and leave the spin-up out.
 
 Data gaps on K: (checked 2026-12-17): the SLR 025, 050, 100 and 150 files start
 on 1941-01-01, and SLR 300 is an exact copy of SLR 000. SLR levels without data
@@ -80,7 +86,9 @@ slr_levels     = ["000", "025", "050", "100", "150", "200", "300"]
 # both days included, so the window ends at the start of 15 Sep
 window_start   = "1940-09-06 00:00"
 window_end     = "1940-09-15 00:00"
-spinup_days    = 3.0           # the run starts this many days before window_start
+spinup_days    = 1.0           # the run starts this many days before window_start; water level
+                               # (tspinup) and discharge are ramped up over these days. A longer
+                               # spin-up takes in the higher tides of early September
 
 q_quantile     = 0.90          # base flow: this quantile of the full wflow record
 
@@ -199,6 +207,7 @@ def base_flow(fn: Path, src: np.ndarray) -> np.ndarray:
 win0, win1 = pd.Timestamp(window_start), pd.Timestamp(window_end)
 t0 = win0 - pd.Timedelta(days=spinup_days)
 t1 = win1
+spinup_s = spinup_days * 86400.0
 tfmt = "%Y%m%d %H%M%S"
 
 template_inp = runs_root / template_run / "sfincs.inp"
@@ -220,7 +229,7 @@ settings = dict(window_start=window_start, window_end=window_end, spinup_days=sp
                 run_start=str(t0), run_end=str(t1), tide_dir=str(tide_dir),
                 discharge_file=str(discharge_file), template_run=template_run,
                 q_quantile=q_quantile, base_flow_m3s=[round(float(v), 3) for v in q_base],
-                dtmaxout=dtmaxout, dthisout=dthisout,
+                tspinup_s=spinup_s, dtmaxout=dtmaxout, dthisout=dthisout,
                 note="zsmax is written per day from run_start; take the maximum from window_start on")
 settings_fn = out_root / "tide_only_settings.json"
 if out_root.exists() and not overwrite:
@@ -258,12 +267,15 @@ for islr, slr in enumerate(slr_levels, start=1):
             new_inp[key] = rel_posix(fn.resolve(), dst.resolve())
     # bzs and dis are the two files written into the run folder itself
     new_inp.update(tref=t0.strftime(tfmt), tstart=t0.strftime(tfmt), tstop=t1.strftime(tfmt),
-                   dtmapout=f"{(t1 - t0).total_seconds():.0f}", dtmaxout=str(dtmaxout),
-                   dthisout=str(dthisout), bzsfile="sfincs.bzs", disfile="sfincs.dis")
+                   tspinup=f"{spinup_s:.0f}", dtmapout=f"{(t1 - t0).total_seconds():.0f}",
+                   dtmaxout=str(dtmaxout), dthisout=str(dthisout),
+                   bzsfile="sfincs.bzs", disfile="sfincs.dis")
 
-    # Times are seconds after tref (= tstart). The discharge is constant: two rows
+    # Times are seconds after tref (= tstart). Discharge: 0 at tstart, linear up to the
+    # base flow at the end of the spin-up, constant after that (SFINCS interpolates linearly)
     write_table(dst / "sfincs.bzs", (wl.index - t0).total_seconds().to_numpy(), wl.to_numpy())
-    write_table(dst / "sfincs.dis", np.array([0.0, (t1 - t0).total_seconds()]), np.vstack([q_base, q_base]))
+    write_table(dst / "sfincs.dis", np.array([0.0, spinup_s, (t1 - t0).total_seconds()]),
+                np.vstack([0.0 * q_base, q_base, q_base]))
     # The inp goes last. Its presence marks the run as complete
     write_inp(dst / "sfincs.inp", new_inp)
     n_written += 1
@@ -291,10 +303,14 @@ for slr in slr_levels:
         problems.append(f"sfincs.bzs has {bzs.shape[1] - 1} columns, sfincs.bnd {len(bnd)} points")
     if bzs[0, 0] != 0.0 or bzs[-1, 0] != (t1 - t0).total_seconds():
         problems.append("sfincs.bzs does not span tstart to tstop")
+    if float(new_inp.get("tspinup", 0)) != spinup_s:
+        problems.append(f"tspinup is {new_inp.get('tspinup')}, not the spin-up of {spinup_s:.0f} s")
     # 1 mm tolerance: the file is written with three decimals
-    if not np.allclose(dis[:, 1:], q_base[None, :], atol=1.1e-3):
-        problems.append(f"sfincs.dis is not the Q{q_quantile * 100:.0f} base flow")
+    if not (np.allclose(dis[0, 1:], 0.0) and np.allclose(dis[1:, 1:], q_base[None, :], atol=1.1e-3)
+            and dis[1, 0] == spinup_s):
+        problems.append(f"sfincs.dis is not a ramp from 0 to the Q{q_quantile * 100:.0f} base flow "
+                        "over the spin-up")
     if problems:
         raise RuntimeError(f"SLR{slr}: " + "; ".join(problems))
-    print(f"  SLR{slr} OK: {new_inp['tstart']} to {new_inp['tstop']}, "
+    print(f"  SLR{slr} OK: {new_inp['tstart']} to {new_inp['tstop']}, tspinup {new_inp['tspinup']} s, "
           f"mean water level {bzs[:, 1:].mean():.2f} m, subgrid {new_inp.get('sbgfile')}")
